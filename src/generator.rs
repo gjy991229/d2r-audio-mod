@@ -8,7 +8,7 @@ mod scene_shortcuts;
 use crate::audio::{decode_flac, encode_flac, resample_interleaved_i32};
 use d2r_audio_protocol::catalog::{
     is_timed_scene, marker_sort_key, AreaCatalogEntry, AreaCatalogFile, LocationKind,
-    TelemetryMarker, AREA_CATALOG_FILE_NAME, MAX_AREA_ID, RUNE_COUNT,
+    TelemetryMarker, AREA_CATALOG_FILE_NAME, MAX_AREA_ID, RUNE_COUNT, TRAVINCAL_AREA_ID,
 };
 use d2r_audio_protocol::item_catalog::{
     catalog_file as build_item_catalog_file, default_tracked_categories,
@@ -32,7 +32,8 @@ pub const AUDIO_MOD_RECIPE_VERSION: u32 = 27;
 pub const AUDIO_TELEMETRY_FEATURE_ID: &str = "audio_telemetry";
 pub const IN_GAME_ROOM_TOOLS_FEATURE_ID: &str = "in_game_room_tools";
 pub const AUTO_EXIT_ON_DEATH_FEATURE_ID: &str = "auto_exit_on_death";
-const AUDIO_TELEMETRY_FEATURE_RECIPE_VERSION: u32 = 9;
+const AUDIO_TELEMETRY_FEATURE_RECIPE_VERSION: u32 = 10;
+const TRAVINCAL_PRESET: &str = "data/hd/env/preset/act3/travincal/travn.json";
 const IN_GAME_ROOM_TOOLS_FEATURE_RECIPE_VERSION: u32 = 33;
 pub const ESC_NEXT_GAME_FEATURE_ID: &str = "esc_next_game";
 const ESC_NEXT_GAME_CAPABILITY: &str = "esc_next_game_v1";
@@ -370,6 +371,45 @@ struct SoundDefinition {
 struct AreaAmbienceSource {
     filename: String,
     source_gain: f32,
+}
+
+fn inherit_travincal_area_ambience(
+    mpq_directory: &Path,
+    storage: Option<&casc_core::Storage>,
+) -> Result<(), String> {
+    let local = mpq_directory.join(TRAVINCAL_PRESET);
+    let text = if local.is_file() {
+        read_utf8(&local)?
+    } else {
+        let game = storage.ok_or_else(|| format!("缺少 {TRAVINCAL_PRESET}，请提供游戏目录"))?;
+        read_casc_utf8(game, TRAVINCAL_PRESET)?
+    };
+    // Lightweight presets can be intentionally empty and already inherit area audio.
+    if text.trim_start_matches('\u{feff}').trim().is_empty() {
+        return Ok(());
+    }
+    let mut preset = parse_json_value(&text).map_err(|e| format!("{TRAVINCAL_PRESET}: {e}"))?;
+    let entities = preset["entities"]
+        .as_array_mut()
+        .ok_or_else(|| format!("{TRAVINCAL_PRESET} 缺少 entities"))?;
+    let mut changed = false;
+    for entity in entities {
+        if let Some(components) = entity.get_mut("components").and_then(|v| v.as_array_mut()) {
+            let before = components.len();
+            components.retain(|component| {
+                !(component["type"] == "AudioEnvironmentOverrideComponent"
+                    && component["overrideEnvironment"] == "ESOUNDENVIRON_KURAST_INDOOR_TEMPLE")
+            });
+            changed |= before != components.len();
+        }
+    }
+    if changed {
+        write_file(
+            &local,
+            serde_json::to_vec(&preset).map_err(|e| e.to_string())?,
+        )?;
+    }
+    Ok(())
 }
 
 fn patch_sound_environ_and_levels(
@@ -5863,6 +5903,9 @@ where
         patch_sounds(sounds, &rune_plans, &item_plans, &mut compatibility)?;
 
     if request.area_coverage != AudioAreaCoverage::None {
+        if areas.iter().any(|area| area.area_id == TRAVINCAL_AREA_ID) {
+            inherit_travincal_area_ambience(&mpq_directory, storage.as_ref())?;
+        }
         let first_area_index = sounds.max_number("*Index")? + 1;
         let area_template = sounds
             .row_by("Sound", "wilderness_day_2_hd")
@@ -7788,6 +7831,11 @@ mod tests {
                 ((std::f32::consts::TAU * 880.0 * index as f32 / 48_000.0).sin() * 4_000.0) as i32
             })
             .collect::<Vec<_>>();
+        write_file(
+            &source.join(TRAVINCAL_PRESET),
+            r#"{"entities":[{"name":"temple","components":[{"type":"AudioEnvironmentOverrideComponent","overrideEnvironment":"ESOUNDENVIRON_KURAST_INDOOR_TEMPLE"},{"type":"TransformDefinitionComponent"}]}]}"#,
+        )
+        .unwrap();
         for name in ["frontendact2", "lobby"] {
             let frontend = source.join(format!("data/hd/env/preset/ui/{name}.json"));
             std::fs::create_dir_all(frontend.parent().unwrap()).unwrap();
@@ -7912,6 +7960,14 @@ mod tests {
         let output_mpq = output
             .join("Countess-Audio-Test")
             .join("Countess-Audio-Test.mpq");
+        let preset =
+            parse_json_value(&read_utf8(&output_mpq.join(TRAVINCAL_PRESET)).unwrap()).unwrap();
+        assert_eq!(
+            preset["entities"][0],
+            serde_json::json!({
+                "name": "temple", "components": [{"type":"TransformDefinitionComponent"}]
+            })
+        );
         for name in ["frontendact2", "lobby"] {
             let preset = parse_json_value(
                 &read_utf8(&output_mpq.join(format!("data/hd/env/preset/ui/{name}.json"))).unwrap(),

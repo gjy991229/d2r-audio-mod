@@ -140,7 +140,7 @@ impl StaticStorage {
         let mut blocks = vec![0; 24 * count];
         file.read_exact(&mut blocks)?;
         let mut out = Vec::new();
-        for block in blocks.chunks_exact(24) {
+        for block in blocks.as_chunks::<24>().0 {
             let compressed = number(&block[..4]);
             let raw = number(&block[4..8]);
             if compressed == 0 || compressed > LIMIT || raw > limit - out.len() {

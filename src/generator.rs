@@ -389,9 +389,15 @@ fn inherit_travincal_area_ambience(
         return Ok(());
     }
     let mut preset = parse_json_value(&text).map_err(|e| format!("{TRAVINCAL_PRESET}: {e}"))?;
+    if preset.get("type").and_then(|v| v.as_str()) == Some("Preset")
+        && preset.get("entities").is_none()
+    {
+        // Lightweight HubMods omit the optional entity list entirely.
+        return Ok(());
+    }
     let entities = preset["entities"]
         .as_array_mut()
-        .ok_or_else(|| format!("{TRAVINCAL_PRESET} 缺少 entities"))?;
+        .ok_or_else(|| format!("{TRAVINCAL_PRESET} 的 entities 必须为数组"))?;
     let mut changed = false;
     for entity in entities {
         if let Some(components) = entity.get_mut("components").and_then(|v| v.as_array_mut()) {
@@ -6716,6 +6722,21 @@ mod tests {
             .join(UI_LAYOUTS_DIRECTORY)
             .join("D2RHubRoomToolbarhd.json")
             .is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lightweight_travincal_presets_are_preserved_byte_for_byte() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let path = root.join(TRAVINCAL_PRESET);
+        for bytes in [
+            b"".as_slice(),
+            br#"{"type":"Preset","name":"preset","dependencies":{"models":[]},"specialTiles":{}}"#,
+        ] {
+            write_file(&path, bytes).unwrap();
+            inherit_travincal_area_ambience(&root, None).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

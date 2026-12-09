@@ -155,7 +155,7 @@ fn patch_actinfo(source: &str) -> Result<String, String> {
 
 pub(super) fn install(
     root: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     compatibility: &mut Vec<AudioModCompatibility>,
 ) -> Result<(), String> {
     let table_path = root.join("data/global/excel/actinfo.txt");

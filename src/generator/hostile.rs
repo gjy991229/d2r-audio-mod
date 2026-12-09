@@ -21,7 +21,10 @@ pub(super) fn validate_source(group: &ModFeatureGroup) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn install(root: &Path, storage: Option<&casc_core::Storage>) -> Result<(), String> {
+pub(super) fn install(
+    root: &Path,
+    storage: Option<&crate::game_storage::Storage>,
+) -> Result<(), String> {
     let path = root.join("data/global/excel/sounds.txt");
     let text = if path.is_file() {
         read_excel_text(&path)?

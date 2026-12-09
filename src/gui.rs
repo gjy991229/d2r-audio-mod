@@ -125,7 +125,8 @@ unsafe fn create_control(
 }
 
 fn is_game_root(path: &Path) -> bool {
-    path.join(".build.info").is_file() && path.join("Data").is_dir()
+    (path.join("data/.build.config").is_file() || path.join(".build.info").is_file())
+        && path.join("Data").is_dir()
 }
 
 fn game_root_from(path: &Path) -> Option<PathBuf> {

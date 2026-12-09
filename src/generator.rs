@@ -8,7 +8,7 @@ mod scene_shortcuts;
 use crate::audio::{decode_flac, encode_flac, resample_interleaved_i32};
 use d2r_audio_protocol::catalog::{
     is_timed_scene, marker_sort_key, AreaCatalogEntry, AreaCatalogFile, LocationKind,
-    TelemetryMarker, AREA_CATALOG_FILE_NAME, MAX_AREA_ID, RUNE_COUNT,
+    TelemetryMarker, AREA_CATALOG_FILE_NAME, MAX_AREA_ID, RUNE_COUNT, TRAVINCAL_AREA_ID,
 };
 use d2r_audio_protocol::item_catalog::{
     catalog_file as build_item_catalog_file, default_tracked_categories,
@@ -32,7 +32,8 @@ pub const AUDIO_MOD_RECIPE_VERSION: u32 = 27;
 pub const AUDIO_TELEMETRY_FEATURE_ID: &str = "audio_telemetry";
 pub const IN_GAME_ROOM_TOOLS_FEATURE_ID: &str = "in_game_room_tools";
 pub const AUTO_EXIT_ON_DEATH_FEATURE_ID: &str = "auto_exit_on_death";
-const AUDIO_TELEMETRY_FEATURE_RECIPE_VERSION: u32 = 9;
+const AUDIO_TELEMETRY_FEATURE_RECIPE_VERSION: u32 = 10;
+const TRAVINCAL_PRESET: &str = "data/hd/env/preset/act3/travincal/travn.json";
 const IN_GAME_ROOM_TOOLS_FEATURE_RECIPE_VERSION: u32 = 33;
 pub const ESC_NEXT_GAME_FEATURE_ID: &str = "esc_next_game";
 const ESC_NEXT_GAME_CAPABILITY: &str = "esc_next_game_v1";
@@ -372,6 +373,59 @@ struct AreaAmbienceSource {
     source_gain: f32,
 }
 
+fn inherit_travincal_area_ambience(
+    mpq_directory: &Path,
+    storage: Option<&crate::game_storage::Storage>,
+) -> Result<(), String> {
+    let local = mpq_directory.join(TRAVINCAL_PRESET);
+    let text = if local.is_file() {
+        read_utf8(&local)?
+    } else {
+        let Some(game) = storage else {
+            return Ok(());
+        };
+        match game.read(&casc_path(TRAVINCAL_PRESET)) {
+            Ok(bytes) => {
+                String::from_utf8(bytes).map_err(|e| format!("{TRAVINCAL_PRESET}: {e}"))?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("{TRAVINCAL_PRESET}: {e}")),
+        }
+    };
+    // Lightweight presets can be intentionally empty and already inherit area audio.
+    if text.trim_start_matches('\u{feff}').trim().is_empty() {
+        return Ok(());
+    }
+    let mut preset = parse_json_value(&text).map_err(|e| format!("{TRAVINCAL_PRESET}: {e}"))?;
+    if preset.get("type").and_then(|v| v.as_str()) == Some("Preset")
+        && preset.get("entities").is_none()
+    {
+        // Lightweight HubMods omit the optional entity list entirely.
+        return Ok(());
+    }
+    let entities = preset["entities"]
+        .as_array_mut()
+        .ok_or_else(|| format!("{TRAVINCAL_PRESET} 的 entities 必须为数组"))?;
+    let mut changed = false;
+    for entity in entities {
+        if let Some(components) = entity.get_mut("components").and_then(|v| v.as_array_mut()) {
+            let before = components.len();
+            components.retain(|component| {
+                !(component["type"] == "AudioEnvironmentOverrideComponent"
+                    && component["overrideEnvironment"] == "ESOUNDENVIRON_KURAST_INDOOR_TEMPLE")
+            });
+            changed |= before != components.len();
+        }
+    }
+    if changed {
+        write_file(
+            &local,
+            serde_json::to_vec(&preset).map_err(|e| e.to_string())?,
+        )?;
+    }
+    Ok(())
+}
+
 fn patch_sound_environ_and_levels(
     mut environments: TsvTable,
     mut levels: TsvTable,
@@ -696,7 +750,8 @@ fn non_empty_path(value: Option<&str>) -> Option<PathBuf> {
 }
 
 fn is_game_storage_root(path: &Path) -> bool {
-    path.join(".build.info").is_file() && path.join("Data").is_dir()
+    (path.join("data/.build.config").is_file() || path.join(".build.info").is_file())
+        && path.join("Data").is_dir()
 }
 
 fn find_game_storage_root(
@@ -796,7 +851,10 @@ fn casc_path(internal_path: &str) -> String {
     }
 }
 
-fn read_casc_utf8(storage: &casc_core::Storage, internal_path: &str) -> Result<String, String> {
+fn read_casc_utf8(
+    storage: &crate::game_storage::Storage,
+    internal_path: &str,
+) -> Result<String, String> {
     let path = casc_path(internal_path);
     let bytes = storage
         .read(&path)
@@ -805,7 +863,7 @@ fn read_casc_utf8(storage: &casc_core::Storage, internal_path: &str) -> Result<S
 }
 
 fn extract_casc_file(
-    storage: &casc_core::Storage,
+    storage: &crate::game_storage::Storage,
     internal_path: &str,
     target: &Path,
 ) -> Result<(), String> {
@@ -817,7 +875,7 @@ fn extract_casc_file(
 }
 
 fn extract_minimal_baseline(
-    storage: &casc_core::Storage,
+    storage: &crate::game_storage::Storage,
     mpq_directory: &Path,
 ) -> Result<SourceLayout, String> {
     for name in ["misc.txt", "sounds.txt", "levels.txt", "soundenviron.txt"] {
@@ -970,7 +1028,7 @@ where
 
 fn read_excel_with_game_fallback(
     layout: &SourceLayout,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     game_root: Option<&Path>,
     name: &str,
 ) -> Result<ResolvedTextFile, String> {
@@ -1523,7 +1581,7 @@ fn wrap_pause_actions(
 
 fn rebuild_pause_keyboard_gateway(
     mpq_directory: &Path,
-    storage: &casc_core::Storage,
+    storage: &crate::game_storage::Storage,
     relative_path: &str,
 ) -> Result<(), String> {
     // A source layout can run arbitrary panel messages as soon as Escape opens
@@ -1649,7 +1707,7 @@ fn rebuild_pause_keyboard_gateway(
 
 fn read_local_or_casc_json(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     relative_path: &str,
 ) -> Result<serde_json::Value, String> {
     let local_path = mpq_directory.join(relative_path);
@@ -1745,7 +1803,7 @@ fn default_hell_timer_layout() -> serde_json::Value {
 
 fn patch_room_form_layout(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     relative_path: &str,
     primary_input_name: &str,
 ) -> Result<(), String> {
@@ -2042,7 +2100,7 @@ fn auto_exit_on_death_layouts_are_current(mpq_directory: &Path, enabled: bool) -
 
 fn install_auto_exit_on_death(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     enabled: bool,
     compatibility: &mut Vec<AudioModCompatibility>,
 ) -> Result<bool, String> {
@@ -2144,7 +2202,7 @@ fn lobby_return_hint_widget() -> serde_json::Value {
 
 fn install_lobby_return_hint(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
 ) -> Result<(), String> {
     let mut lobby = read_local_or_casc_json(mpq_directory, storage, LOBBY_BACKGROUND_LAYOUT)?;
     let children = lobby
@@ -2200,7 +2258,7 @@ fn esc_next_game_feature_group() -> ModFeatureGroup {
 
 fn install_esc_next_game(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     room_tools_available: bool,
 ) -> Result<(), String> {
     for (panel, document) in [
@@ -2317,11 +2375,11 @@ fn configure_standalone_pause_escape(node: &mut serde_json::Value) {
 
 fn install_in_game_room_tools(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     compatibility: &mut Vec<AudioModCompatibility>,
 ) -> Result<bool, String> {
     let game_storage = storage.ok_or_else(|| {
-        "局内房间工具需要从游戏原版重建暂停菜单，请提供可读取的 D2R 游戏目录（含 .build.info 与 Data）；不能使用源 Mod 的暂停布局代替。".to_string()
+        "局内房间工具需要从游戏原版重建暂停菜单，请提供可读取的 D2R 游戏目录（含 Steam data/.build.config 或战网 .build.info 与 Data）；不能使用源 Mod 的暂停布局代替。".to_string()
     })?;
     let mut hud = read_local_or_casc_json(mpq_directory, storage, HUD_WARNINGS_LAYOUT)?;
     let children = hud
@@ -2530,7 +2588,7 @@ fn parse_json_value(text: &str) -> Result<serde_json::Value, String> {
 
 fn read_json_asset(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     internal_path: &str,
 ) -> Result<(serde_json::Value, String), String> {
     let normalized = internal_path.replace('\\', "/");
@@ -2553,7 +2611,7 @@ fn read_json_asset(
 }
 
 fn read_casc_json_asset(
-    storage: &casc_core::Storage,
+    storage: &crate::game_storage::Storage,
     internal_path: &str,
 ) -> Result<serde_json::Value, String> {
     let normalized = internal_path.replace('\\', "/");
@@ -2627,7 +2685,7 @@ fn silence_disabled_state_machine(document: &mut serde_json::Value) {
 fn restore_disabled_motion_dependencies(
     value: &mut serde_json::Value,
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
 ) -> Result<(), String> {
     match value {
         serde_json::Value::String(path)
@@ -2742,7 +2800,7 @@ fn disabled_entity_from_baseline(
 
 fn read_telemetry_json_asset(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     relative: &str,
     kind: TelemetryJsonKind,
 ) -> Result<(serde_json::Value, String), String> {
@@ -2823,7 +2881,7 @@ fn redirect_state_machine_dependency(
 
 fn read_telemetry_item_mapping(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     tracked_codes: &[String],
     compatibility: &mut Vec<AudioModCompatibility>,
 ) -> Result<(serde_json::Value, String), String> {
@@ -2878,7 +2936,7 @@ fn state_transition_exists(document: &serde_json::Value, from: i64, to: i64) -> 
 
 fn patch_rune_unit_definitions(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     compatibility: &mut Vec<AudioModCompatibility>,
 ) -> Result<Vec<RuneStatePlan>, String> {
     let mut plans = Vec::with_capacity(RUNE_COUNT as usize);
@@ -3122,7 +3180,7 @@ fn set_item_asset(document: &mut serde_json::Value, code: &str, asset: &str) -> 
 
 fn copy_item_ui_sprites(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     source_assets: &[&str],
     cloned_asset: &str,
 ) -> Result<usize, String> {
@@ -3180,7 +3238,7 @@ fn item_entity_candidates(asset: &str) -> Vec<String> {
 
 fn read_item_entity_asset(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     asset: &str,
 ) -> Result<(serde_json::Value, String, String), String> {
     let mut errors = Vec::new();
@@ -3205,7 +3263,7 @@ fn read_item_entity_asset(
 
 fn resolve_item_entity_asset(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     preferred_asset: &str,
     baseline_asset: Option<&str>,
 ) -> Result<ResolvedItemEntityAsset, String> {
@@ -3276,7 +3334,7 @@ fn strip_item_formatting(value: &str) -> String {
 
 fn load_item_localization(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
 ) -> Result<HashMap<String, (String, String)>, String> {
     let relative = "data/local/lng/strings/item-names.json";
     // Prefer the game's own localization so a visual Mod's decorations do not
@@ -3324,7 +3382,7 @@ fn is_missing_compatibility_asset_error(error: &str) -> bool {
 
 fn patch_item_unit_definitions(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     items_document: &mut serde_json::Value,
     baseline_items_document: Option<&serde_json::Value>,
     definitions: &[SupportedItemDefinition],
@@ -3788,7 +3846,7 @@ fn strip_level_annotation(value: &str) -> String {
 
 fn load_area_localization(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
 ) -> Result<HashMap<String, (String, String)>, String> {
     let relative = "data/local/lng/strings/levels.json";
     let local = mpq_directory.join(relative);
@@ -3888,7 +3946,7 @@ fn collect_areas_localized(
 
 fn resolve_audio_source(
     mpq_directory: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     filename: &str,
     cache_directory: &Path,
     cache_key: &str,
@@ -4845,13 +4903,15 @@ fn reusable_audio_report<'a>(
     layout: &SourceLayout,
     source_report: Option<&'a BuildAudioModReport>,
     fingerprint: &str,
+    recipe_version: u32,
 ) -> Option<&'a BuildAudioModReport> {
     let report = source_report?;
     let group = report
         .feature_groups
         .iter()
         .find(|group| group.id == AUDIO_TELEMETRY_FEATURE_ID)?;
-    if group.recipe_version != AUDIO_TELEMETRY_FEATURE_RECIPE_VERSION
+    if group.recipe_version != recipe_version
+        || !matches!(recipe_version, 9 | AUDIO_TELEMETRY_FEATURE_RECIPE_VERSION)
         || group.fingerprint != fingerprint
         || report.protocol_version != PROTOCOL_VERSION
     {
@@ -4999,7 +5059,12 @@ where
     let reusable_audio = source_layout
         .as_ref()
         .and_then(|layout| {
-            reusable_audio_report(layout, source_feature_report.as_ref(), &audio_fingerprint)
+            reusable_audio_report(
+                layout,
+                source_feature_report.as_ref(),
+                &audio_fingerprint,
+                AUDIO_TELEMETRY_FEATURE_RECIPE_VERSION,
+            )
         })
         .cloned();
     let base_mod_name = requested_mod_name(
@@ -5027,10 +5092,10 @@ where
         &output_parent,
     );
     if request.build_mode == AudioModBuildMode::Minimal && game_root.is_none() {
-        return Err("创建最小 Mod 需要有效的 D2R 游戏目录（含 .build.info 与 Data）".to_string());
+        return Err("创建最小 Mod 需要有效的 D2R 游戏目录（含 Steam data/.build.config 或战网 .build.info 与 Data）".to_string());
     }
     if (request.include_room_tools || request.include_esc_next_game) && game_root.is_none() {
-        return Err("局内房间工具需要有效的 D2R 游戏目录（含 .build.info 与 Data），用于从游戏原版重建暂停菜单。".to_string());
+        return Err("局内房间工具需要有效的 D2R 游戏目录（含 Steam data/.build.config 或战网 .build.info 与 Data），用于从游戏原版重建暂停菜单。".to_string());
     }
     progress(BuildProgress::new("game_data", 8, "正在读取游戏资源…"));
     let casc_storage_path = game_root
@@ -5039,7 +5104,7 @@ where
         .transpose()?;
     let storage = casc_storage_path
         .as_ref()
-        .map(|path| casc_core::Storage::open(path.as_path()))
+        .map(|path| crate::game_storage::Storage::open(path.as_path()))
         .transpose()
         .map_err(|error| {
             format!(
@@ -5425,7 +5490,13 @@ where
                 .feature_groups
                 .iter()
                 .find(|group| group.id == AUDIO_TELEMETRY_FEATURE_ID)?;
-            reusable_audio_report(&layout, Some(report), &group.fingerprint).cloned()
+            reusable_audio_report(
+                &layout,
+                Some(report),
+                &group.fingerprint,
+                group.recipe_version,
+            )
+            .cloned()
         });
         if let (Some(source_root), Some(_)) =
             (source_manifest_directory(&layout), preserved_audio.as_ref())
@@ -5863,6 +5934,9 @@ where
         patch_sounds(sounds, &rune_plans, &item_plans, &mut compatibility)?;
 
     if request.area_coverage != AudioAreaCoverage::None {
+        if areas.iter().any(|area| area.area_id == TRAVINCAL_AREA_ID) {
+            inherit_travincal_area_ambience(&mpq_directory, storage.as_ref())?;
+        }
         let first_area_index = sounds.max_number("*Index")? + 1;
         let area_template = sounds
             .row_by("Sound", "wilderness_day_2_hd")
@@ -5909,6 +5983,7 @@ where
     }
     // JCY opens LobbyBackgroundPanel even from character select. Its scene is a
     // different preset from the vanilla act selection background.
+    let mut has_frontend_emitter = false;
     for (frontend_path, position) in [
         (
             "data/hd/env/preset/ui/frontendact2.json",
@@ -5917,17 +5992,21 @@ where
         ("data/hd/env/preset/ui/lobby.json", [50.0, 0.0, 100.0]),
     ] {
         let frontend_local = mpq_directory.join(frontend_path);
-        let frontend_text = if frontend_local.is_file() {
-            Some(read_utf8(&frontend_local)?)
+        let text = if frontend_local.is_file() {
+            read_utf8(&frontend_local)?
         } else {
-            storage
-                .as_ref()
-                .map(|game| read_casc_utf8(game, frontend_path))
-                .transpose()?
+            let Some(game) = storage.as_ref() else {
+                continue;
+            };
+            match game.read(&casc_path(frontend_path)) {
+                Ok(bytes) => {
+                    String::from_utf8(bytes).map_err(|e| format!("{frontend_path}: {e}"))?
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("{frontend_path}: {e}")),
+            }
         };
         {
-            let text = frontend_text
-                .ok_or("缺少原生主界面背景资源，无法安装主界面水印，请配置游戏目录")?;
             // Lightweight Mods intentionally blank this preset to remove scenery.
             // Add only the audio entity; never restore the original heavy background.
             let mut preset = if text.trim_start_matches('\u{feff}').trim().is_empty() {
@@ -5945,13 +6024,14 @@ where
             {"type":"AudioEmitterComponent","name":"D2RHubFrontendEmitter","audioId":"d2rhub_frontend_state","randomDelay":{"x":0.0,"y":0.0},"forceNoRandom":true},
             {"type":"TransformDefinitionComponent","name":"D2RHubFrontendPosition","position":{"x":position[0],"y":position[1],"z":position[2]},"orientation":{"x":0.0,"y":0.0,"z":0.0,"w":1.0},"scale":{"x":1.0,"y":1.0,"z":1.0},"inheritOnlyPosition":false}
         ]}));
+            has_frontend_emitter = true;
             write_file(
                 &frontend_local,
                 serde_json::to_vec_pretty(&preset).map_err(|error| error.to_string())?,
             )?;
         }
     }
-    {
+    if has_frontend_emitter {
         let mut row = sounds.row_by("Sound", "scene_wilderness_day")?;
         configure_sound_row(&sounds, &mut row, SoundRole::RuneGroundHeartbeat);
         let index = sounds.max_number("*Index")? + 1;
@@ -6664,6 +6744,21 @@ mod tests {
     }
 
     #[test]
+    fn lightweight_travincal_presets_are_preserved_byte_for_byte() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let path = root.join(TRAVINCAL_PRESET);
+        for bytes in [
+            b"".as_slice(),
+            br#"{"type":"Preset","name":"preset","dependencies":{"models":[]},"specialTiles":{}}"#,
+        ] {
+            write_file(&path, bytes).unwrap();
+            inherit_travincal_area_ambience(&root, None).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn auto_exit_on_death_is_opt_in_preserves_the_modal_and_normalizes_legacy_timers() {
         let root = std::env::temp_dir().join(format!(
             "d2rhub-death-exit-only-build-{}",
@@ -6950,7 +7045,7 @@ mod tests {
     fn installs_room_tools_without_replacing_existing_hud_content() {
         let game = std::env::var("D2RHUB_AUDIO_GAME_ROOT").unwrap();
         let alias = crate::casc_path::CascStoragePath::prepare(Path::new(&game)).unwrap();
-        let storage = casc_core::Storage::open(alias.as_path()).unwrap();
+        let storage = crate::game_storage::Storage::open(alias.as_path()).unwrap();
         let root =
             std::env::temp_dir().join(format!("d2rhub-room-tools-test-{}", uuid::Uuid::new_v4()));
         write_room_tool_baseline(&root);
@@ -7449,7 +7544,8 @@ mod tests {
     #[ignore = "requires D2RHUB_AUDIO_GAME_ROOT"]
     fn adapts_disabled_assets_from_game_storage() {
         let storage =
-            casc_core::Storage::open(std::env::var("D2RHUB_AUDIO_GAME_ROOT").unwrap()).unwrap();
+            crate::game_storage::Storage::open(std::env::var("D2RHUB_AUDIO_GAME_ROOT").unwrap())
+                .unwrap();
         let root = std::env::temp_dir().join(format!("d2r-disabled-real-{}", uuid::Uuid::new_v4()));
         let relative = "data/hd/items/misc/rune/el_rune.json";
         let baseline = read_casc_json_asset(&storage, relative).unwrap();
@@ -7788,6 +7884,11 @@ mod tests {
                 ((std::f32::consts::TAU * 880.0 * index as f32 / 48_000.0).sin() * 4_000.0) as i32
             })
             .collect::<Vec<_>>();
+        write_file(
+            &source.join(TRAVINCAL_PRESET),
+            r#"{"entities":[{"name":"temple","components":[{"type":"AudioEnvironmentOverrideComponent","overrideEnvironment":"ESOUNDENVIRON_KURAST_INDOOR_TEMPLE"},{"type":"TransformDefinitionComponent"}]}]}"#,
+        )
+        .unwrap();
         for name in ["frontendact2", "lobby"] {
             let frontend = source.join(format!("data/hd/env/preset/ui/{name}.json"));
             std::fs::create_dir_all(frontend.parent().unwrap()).unwrap();
@@ -7912,6 +8013,14 @@ mod tests {
         let output_mpq = output
             .join("Countess-Audio-Test")
             .join("Countess-Audio-Test.mpq");
+        let preset =
+            parse_json_value(&read_utf8(&output_mpq.join(TRAVINCAL_PRESET)).unwrap()).unwrap();
+        assert_eq!(
+            preset["entities"][0],
+            serde_json::json!({
+                "name": "temple", "components": [{"type":"TransformDefinitionComponent"}]
+            })
+        );
         for name in ["frontendact2", "lobby"] {
             let preset = parse_json_value(
                 &read_utf8(&output_mpq.join(format!("data/hd/env/preset/ui/{name}.json"))).unwrap(),
@@ -8046,6 +8155,53 @@ mod tests {
             .unwrap(),
             original_rune_audio
         );
+        let mut old = report.clone();
+        let group = old
+            .feature_groups
+            .iter_mut()
+            .find(|g| g.id == AUDIO_TELEMETRY_FEATURE_ID)
+            .unwrap();
+        group.recipe_version = 9;
+        group.fingerprint = group.fingerprint.replacen("audio-v10;", "audio-v9;", 1);
+        write_mod_manifests(Path::new(&old.mod_directory), &old).unwrap();
+        write_file(&output_mpq.join(YOU_DIED_LAYOUT), br#"{type:'YouDiedModal',name:'YouDiedModal',children:[{type:'TextBoxWidget',name:'MainText',fields:{}}]}"#).unwrap();
+        let preserved = build(BuildAudioModRequest {
+            build_mode: AudioModBuildMode::Augment,
+            source_directory: Some(old.mod_directory.clone()),
+            game_directory: None,
+            area_coverage: AudioAreaCoverage::CountessRoute,
+            tracked_categories: default_tracked_categories(),
+            output_directory: Some(reuse_output.to_string_lossy().into_owned()),
+            mod_name: Some("Audio9AndDeathExit".to_string()),
+            sound_environment_file: None,
+            gain_db: None,
+            include_audio_telemetry: false,
+            include_room_tools: false,
+            include_esc_next_game: false,
+            include_scene_shortcuts: false,
+            include_party_loot: false,
+            include_jcy_inventory: false,
+            inventory_preset: None,
+            include_hostile_auto_restart: false,
+            include_auto_exit_on_death: true,
+        })
+        .unwrap();
+        assert!(preserved
+            .feature_groups
+            .iter()
+            .any(|g| g.id == AUDIO_TELEMETRY_FEATURE_ID
+                && g.recipe_version == 9
+                && g.reused_from_source));
+        assert!(preserved
+            .feature_groups
+            .iter()
+            .any(|g| g.id == AUTO_EXIT_ON_DEATH_FEATURE_ID));
+        for name in [AREA_CATALOG_FILE_NAME, ITEM_CATALOG_FILE_NAME] {
+            assert_eq!(
+                std::fs::read(Path::new(&old.mod_directory).join(name)).unwrap(),
+                std::fs::read(Path::new(&preserved.mod_directory).join(name)).unwrap()
+            );
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -8146,7 +8302,7 @@ mod tests {
     #[ignore = "requires D2RHUB_AUDIO_GAME_ROOT"]
     fn validates_ocr_area_catalog_from_storage() {
         let game_root = std::env::var("D2RHUB_AUDIO_GAME_ROOT").unwrap();
-        let storage = casc_core::Storage::open(&game_root).unwrap();
+        let storage = crate::game_storage::Storage::open(&game_root).unwrap();
         let levels = TsvTable::parse(
             "levels.txt",
             &read_casc_utf8(&storage, "data/global/excel/levels.txt").unwrap(),

@@ -122,7 +122,7 @@ fn ensure_launcher(hud: &mut Value, name: &str) -> Result<(), String> {
 
 pub(super) fn install(
     root: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     compatibility: &mut Vec<AudioModCompatibility>,
 ) -> Result<(), String> {
     let mut hud = read_local_or_casc_json(root, storage, HUD_WARNINGS_LAYOUT)?;

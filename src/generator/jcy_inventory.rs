@@ -351,7 +351,7 @@ fn install_sprites(mpq: &Path, sprites: &[(String, usize)], bytes: &[u8]) -> Res
 
 fn install_profile(
     mpq: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     styles: BTreeMap<String, Value>,
     bag: &mut Value,
     bank: &mut Value,
@@ -409,7 +409,7 @@ fn label_rows(doc: &Value) -> Result<&[Value], String> {
 
 fn install_labels(
     mpq: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     labels: Vec<Value>,
 ) -> Result<(), String> {
     let mut ui = read_local_or_casc_json(mpq, storage, UI_STRINGS)?;
@@ -524,7 +524,7 @@ fn validate_layouts(mpq: &Path) -> Result<(), String> {
 
 pub(super) fn prepare(
     mpq: &Path,
-    storage: Option<&casc_core::Storage>,
+    storage: Option<&crate::game_storage::Storage>,
     requested: bool,
     inherited: Option<&ModFeatureGroup>,
     preset_path: Option<&Path>,

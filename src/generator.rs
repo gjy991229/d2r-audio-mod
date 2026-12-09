@@ -4885,13 +4885,15 @@ fn reusable_audio_report<'a>(
     layout: &SourceLayout,
     source_report: Option<&'a BuildAudioModReport>,
     fingerprint: &str,
+    recipe_version: u32,
 ) -> Option<&'a BuildAudioModReport> {
     let report = source_report?;
     let group = report
         .feature_groups
         .iter()
         .find(|group| group.id == AUDIO_TELEMETRY_FEATURE_ID)?;
-    if group.recipe_version != AUDIO_TELEMETRY_FEATURE_RECIPE_VERSION
+    if group.recipe_version != recipe_version
+        || !matches!(recipe_version, 9 | AUDIO_TELEMETRY_FEATURE_RECIPE_VERSION)
         || group.fingerprint != fingerprint
         || report.protocol_version != PROTOCOL_VERSION
     {
@@ -5039,7 +5041,12 @@ where
     let reusable_audio = source_layout
         .as_ref()
         .and_then(|layout| {
-            reusable_audio_report(layout, source_feature_report.as_ref(), &audio_fingerprint)
+            reusable_audio_report(
+                layout,
+                source_feature_report.as_ref(),
+                &audio_fingerprint,
+                AUDIO_TELEMETRY_FEATURE_RECIPE_VERSION,
+            )
         })
         .cloned();
     let base_mod_name = requested_mod_name(
@@ -5465,7 +5472,13 @@ where
                 .feature_groups
                 .iter()
                 .find(|group| group.id == AUDIO_TELEMETRY_FEATURE_ID)?;
-            reusable_audio_report(&layout, Some(report), &group.fingerprint).cloned()
+            reusable_audio_report(
+                &layout,
+                Some(report),
+                &group.fingerprint,
+                group.recipe_version,
+            )
+            .cloned()
         });
         if let (Some(source_root), Some(_)) =
             (source_manifest_directory(&layout), preserved_audio.as_ref())
@@ -8102,6 +8115,53 @@ mod tests {
             .unwrap(),
             original_rune_audio
         );
+        let mut old = report.clone();
+        let group = old
+            .feature_groups
+            .iter_mut()
+            .find(|g| g.id == AUDIO_TELEMETRY_FEATURE_ID)
+            .unwrap();
+        group.recipe_version = 9;
+        group.fingerprint = group.fingerprint.replacen("audio-v10;", "audio-v9;", 1);
+        write_mod_manifests(Path::new(&old.mod_directory), &old).unwrap();
+        write_file(&output_mpq.join(YOU_DIED_LAYOUT), br#"{type:'YouDiedModal',name:'YouDiedModal',children:[{type:'TextBoxWidget',name:'MainText',fields:{}}]}"#).unwrap();
+        let preserved = build(BuildAudioModRequest {
+            build_mode: AudioModBuildMode::Augment,
+            source_directory: Some(old.mod_directory.clone()),
+            game_directory: None,
+            area_coverage: AudioAreaCoverage::CountessRoute,
+            tracked_categories: default_tracked_categories(),
+            output_directory: Some(reuse_output.to_string_lossy().into_owned()),
+            mod_name: Some("Audio9AndDeathExit".to_string()),
+            sound_environment_file: None,
+            gain_db: None,
+            include_audio_telemetry: false,
+            include_room_tools: false,
+            include_esc_next_game: false,
+            include_scene_shortcuts: false,
+            include_party_loot: false,
+            include_jcy_inventory: false,
+            inventory_preset: None,
+            include_hostile_auto_restart: false,
+            include_auto_exit_on_death: true,
+        })
+        .unwrap();
+        assert!(preserved
+            .feature_groups
+            .iter()
+            .any(|g| g.id == AUDIO_TELEMETRY_FEATURE_ID
+                && g.recipe_version == 9
+                && g.reused_from_source));
+        assert!(preserved
+            .feature_groups
+            .iter()
+            .any(|g| g.id == AUTO_EXIT_ON_DEATH_FEATURE_ID));
+        for name in [AREA_CATALOG_FILE_NAME, ITEM_CATALOG_FILE_NAME] {
+            assert_eq!(
+                std::fs::read(Path::new(&old.mod_directory).join(name)).unwrap(),
+                std::fs::read(Path::new(&preserved.mod_directory).join(name)).unwrap()
+            );
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

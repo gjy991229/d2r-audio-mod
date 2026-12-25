@@ -297,6 +297,7 @@ unsafe fn start_build(window: HWND, state: &mut AppState) {
         include_audio_telemetry: include_default_features,
         include_room_tools: include_default_features,
         include_jcy_inventory,
+        nav_dir: None,
         inventory_preset: generator::configured_inventory_preset(),
         include_esc_next_game: false,
         include_scene_shortcuts: false,

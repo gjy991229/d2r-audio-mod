@@ -168,7 +168,7 @@ pub(super) fn install(
         )?
     };
     let patched_table = patch_actinfo(&table)?;
-    let mut hud = read_local_or_casc_json(root, storage, HUD_WARNINGS_LAYOUT)?;
+    let (edit, mut hud) = composition::JsonEdit::open(root, storage, HUD_WARNINGS_LAYOUT)?;
     let help = read_local_or_casc_json(root, storage, "data/global/ui/layouts/helppanelhd.json")?;
     install_launcher(&mut hud)?;
     if !root.join(BACKUP).exists() {
@@ -182,7 +182,7 @@ pub(super) fn install(
             std::fs::copy(&path, backup).map_err(|e| e.to_string())?;
         }
         std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-        std::fs::write(path, bytes).map_err(|e| e.to_string())?;
+        composition::exact(&path, bytes)?;
     }
     for name in [
         "Restart",
@@ -208,8 +208,8 @@ pub(super) fn install(
         std::fs::write(table_backup, &table).map_err(|e| e.to_string())?;
     }
     std::fs::create_dir_all(table_path.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(table_path, patched_table).map_err(|e| e.to_string())?;
-    write_json_layout(root, HUD_WARNINGS_LAYOUT, &hud)?;
+    composition::write_table(&table_path, &table, &patched_table)?;
+    edit.save(&hud)?;
     compatibility.push(AudioModCompatibility { target:"场景重开".into(), action:"add_scene_shortcuts".into(),
         detail:"需在 A3、崔凡克或 A4 小站处重开或创房，使用游戏原生小站与房间消息链，无需图像识别。同步第三、四幕小站列表映射并保留参考面板时序；帮助键可触发下一局地狱，被替换的帮助页与布局均保留备份。".into() });
     Ok(())

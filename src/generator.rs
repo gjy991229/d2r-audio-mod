@@ -1,5 +1,7 @@
+mod composition;
 mod hostile;
 mod jcy_inventory;
+mod navigation;
 pub(crate) use jcy_inventory::configured_preset as configured_inventory_preset;
 #[cfg(target_os = "windows")]
 pub(crate) use jcy_inventory::preset_available as inventory_preset_available;
@@ -140,6 +142,8 @@ pub struct BuildAudioModRequest {
     pub include_party_loot: bool,
     #[serde(default)]
     pub include_jcy_inventory: bool,
+    #[serde(default)]
+    pub nav_dir: Option<PathBuf>,
     #[serde(default)]
     pub inventory_preset: Option<PathBuf>,
     #[serde(default)]
@@ -2113,7 +2117,8 @@ fn install_auto_exit_on_death(
         return Ok(false);
     }
 
-    let mut death_modal = read_local_or_casc_json(mpq_directory, storage, YOU_DIED_LAYOUT)?;
+    let (edit, mut death_modal) =
+        composition::JsonEdit::open(mpq_directory, storage, YOU_DIED_LAYOUT)?;
     let children = death_modal
         .as_object_mut()
         .ok_or_else(|| format!("{YOU_DIED_LAYOUT} 顶层必须是 JSON 对象"))?
@@ -2145,7 +2150,7 @@ fn install_auto_exit_on_death(
             }
         }));
     }
-    write_json_layout(mpq_directory, YOU_DIED_LAYOUT, &death_modal)?;
+    edit.save(&death_modal)?;
 
     write_json_layout(
         mpq_directory,
@@ -2204,7 +2209,8 @@ fn install_lobby_return_hint(
     mpq_directory: &Path,
     storage: Option<&crate::game_storage::Storage>,
 ) -> Result<(), String> {
-    let mut lobby = read_local_or_casc_json(mpq_directory, storage, LOBBY_BACKGROUND_LAYOUT)?;
+    let (edit, mut lobby) =
+        composition::JsonEdit::open(mpq_directory, storage, LOBBY_BACKGROUND_LAYOUT)?;
     let children = lobby
         .as_object_mut()
         .ok_or_else(|| format!("{LOBBY_BACKGROUND_LAYOUT} 顶层必须是 JSON 对象"))?
@@ -2244,7 +2250,7 @@ fn install_lobby_return_hint(
             }),
         );
     }
-    write_json_layout(mpq_directory, LOBBY_BACKGROUND_LAYOUT, &lobby)
+    edit.save(&lobby)
 }
 
 fn esc_next_game_feature_group() -> ModFeatureGroup {
@@ -2280,7 +2286,7 @@ fn install_esc_next_game(
             &serde_json::json!({ "type": "Panel", "name": panel }),
         )?;
     }
-    let mut hud = read_local_or_casc_json(mpq_directory, storage, HUD_WARNINGS_LAYOUT)?;
+    let (edit, mut hud) = composition::JsonEdit::open(mpq_directory, storage, HUD_WARNINGS_LAYOUT)?;
     let children = hud
         .get_mut("children")
         .and_then(serde_json::Value::as_array_mut)
@@ -2289,7 +2295,7 @@ fn install_esc_next_game(
         child.get("name").and_then(serde_json::Value::as_str) != Some("D2RHubCloseEscArm")
     });
     // Persistent HUDs must not close the double-Esc receiver.
-    write_json_layout(mpq_directory, HUD_WARNINGS_LAYOUT, &hud)?;
+    edit.save(&hud)?;
     for relative_path in PAUSE_LAYOUTS {
         // Preserve the room module's navigation; standalone mode starts from native pause.
         let mut document = if room_tools_available {
@@ -2381,7 +2387,7 @@ fn install_in_game_room_tools(
     let game_storage = storage.ok_or_else(|| {
         "局内房间工具需要从游戏原版重建暂停菜单，请提供可读取的 D2R 游戏目录（含 Steam data/.build.config 或战网 .build.info 与 Data）；不能使用源 Mod 的暂停布局代替。".to_string()
     })?;
-    let mut hud = read_local_or_casc_json(mpq_directory, storage, HUD_WARNINGS_LAYOUT)?;
+    let (edit, mut hud) = composition::JsonEdit::open(mpq_directory, storage, HUD_WARNINGS_LAYOUT)?;
     let children = hud
         .as_object_mut()
         .ok_or_else(|| format!("{HUD_WARNINGS_LAYOUT} 顶层必须是 JSON 对象"))?
@@ -2414,7 +2420,7 @@ fn install_in_game_room_tools(
             }
         }),
     );
-    write_json_layout(mpq_directory, HUD_WARNINGS_LAYOUT, &hud)?;
+    edit.save(&hud)?;
 
     for (file_name, document) in [
         ("D2RHubRoomToolbarhd.json", room_toolbar_layout()),
@@ -4959,6 +4965,7 @@ where
         && !request.include_room_tools
         && !request.include_esc_next_game
         && !request.include_party_loot
+        && request.nav_dir.is_none()
         && !request.include_jcy_inventory
         && !request.include_scene_shortcuts
         && !request.include_auto_exit_on_death
@@ -5165,6 +5172,16 @@ where
         )?,
     };
 
+    let navigation = if let Some(dir) = &request.nav_dir {
+        progress(BuildProgress::new(
+            "navigation",
+            22,
+            "正在检查 D2RNav 导航与怪物标记…",
+        ));
+        Some(navigation::prepare(dir)?)
+    } else {
+        None
+    };
     let inventory = jcy_inventory::prepare(
         &mpq_directory,
         storage.as_ref(),
@@ -5325,6 +5342,7 @@ where
             feature_groups.push(scene_shortcuts::feature_group());
             capabilities.push(scene_shortcuts::ID.into());
         }
+        navigation::record(&navigation, &mut feature_groups, &mut capabilities);
         if let Some((group, _)) = &inventory {
             feature_groups.retain(|existing| existing.id != jcy_inventory::ID);
             feature_groups.push(group.clone());
@@ -5401,6 +5419,7 @@ where
             }
             report.notes.push("已安装独立敌对提示音与双击 Esc 下一局；无需场景、掉落识别。开启游戏声音后，由 Hub 的敌对自动重开设置控制执行范围。".into());
         }
+        navigation::finish(navigation, storage.as_ref(), &mpq_directory, &mut report)?;
         write_mod_manifests(&staging_mod_directory, &report)?;
         write_file(
             &staging_mod_directory.join("README-安装与测试.txt"),
@@ -5606,6 +5625,7 @@ where
             feature_groups.push(scene_shortcuts::feature_group());
             capabilities.push(scene_shortcuts::ID.into());
         }
+        navigation::record(&navigation, &mut feature_groups, &mut capabilities);
         if let Some((group, _)) = &inventory {
             feature_groups.retain(|existing| existing.id != jcy_inventory::ID);
             feature_groups.push(group.clone());
@@ -5703,6 +5723,7 @@ where
             }
             report.notes.push("已安装独立敌对提示音与双击 Esc 下一局；无需场景、掉落识别。开启游戏声音后，由 Hub 的敌对自动重开设置控制执行范围。".into());
         }
+        navigation::finish(navigation, storage.as_ref(), &mpq_directory, &mut report)?;
         write_mod_manifests(&staging_mod_directory, &report)?;
         write_file(
             &staging_mod_directory.join("README-安装与测试.txt"),
@@ -6071,13 +6092,18 @@ where
     } else {
         patch_sound_environ_and_levels(environments, levels, &areas)?
     };
-    write_file(&excel_output.join("levels.txt"), levels.to_text())?;
-    write_file(
-        &excel_output.join("soundenviron.txt"),
-        environments.to_text(),
-    )?;
-    write_file(&excel_output.join("misc.txt"), misc.to_text())?;
-    write_file(&excel_output.join("sounds.txt"), sounds.to_text())?;
+    for (file, base, content) in [
+        ("levels.txt", &levels_baseline, levels.to_text()),
+        (
+            "soundenviron.txt",
+            &sound_environment_baseline,
+            environments.to_text(),
+        ),
+        ("misc.txt", &misc_baseline, misc.to_text()),
+        ("sounds.txt", &sounds_baseline, sounds.to_text()),
+    ] {
+        composition::write_table(&excel_output.join(file), &base.text, &content)?;
+    }
     if needs_item_mapping {
         write_file(
             &mpq_directory.join("data/hd/items/items.json"),
@@ -6315,6 +6341,7 @@ where
         feature_groups.push(scene_shortcuts::feature_group());
         capabilities.push(scene_shortcuts::ID.into());
     }
+    navigation::record(&navigation, &mut feature_groups, &mut capabilities);
     if let Some((group, _)) = &inventory {
         feature_groups.retain(|existing| existing.id != jcy_inventory::ID);
         feature_groups.push(group.clone());
@@ -6416,6 +6443,7 @@ where
         }
         report.notes.push("已安装独立敌对提示音与双击 Esc 下一局；无需场景、掉落识别。开启游戏声音后，由 Hub 的敌对自动重开设置控制执行范围。".into());
     }
+    navigation::finish(navigation, storage.as_ref(), &mpq_directory, &mut report)?;
     write_mod_manifests(&staging_mod_directory, &report)?;
     write_file(
         &staging_mod_directory.join("README-安装与测试.txt"),
@@ -6718,6 +6746,7 @@ mod tests {
             include_scene_shortcuts: false,
             include_party_loot: false,
             include_jcy_inventory: false,
+            nav_dir: None,
             inventory_preset: None,
             include_hostile_auto_restart: false,
             include_auto_exit_on_death: false,
@@ -6798,6 +6827,7 @@ mod tests {
             include_scene_shortcuts: false,
             include_party_loot: false,
             include_jcy_inventory: false,
+            nav_dir: None,
             inventory_preset: None,
             include_hostile_auto_restart: false,
             include_auto_exit_on_death: true,
@@ -6879,6 +6909,7 @@ mod tests {
             include_scene_shortcuts: false,
             include_party_loot: false,
             include_jcy_inventory: false,
+            nav_dir: None,
             inventory_preset: None,
             include_hostile_auto_restart: false,
             include_auto_exit_on_death: true,
@@ -6986,6 +7017,7 @@ mod tests {
             include_scene_shortcuts: false,
             include_party_loot: false,
             include_jcy_inventory: false,
+            nav_dir: None,
             inventory_preset: None,
             include_hostile_auto_restart: false,
             include_auto_exit_on_death: false,
@@ -7815,6 +7847,7 @@ mod tests {
             include_scene_shortcuts: false,
             include_party_loot: false,
             include_jcy_inventory: false,
+            nav_dir: None,
             inventory_preset: None,
             include_hostile_auto_restart: false,
             include_auto_exit_on_death: false,
@@ -7929,6 +7962,7 @@ mod tests {
             include_scene_shortcuts: false,
             include_party_loot: false,
             include_jcy_inventory: false,
+            nav_dir: None,
             inventory_preset: None,
             include_hostile_auto_restart: false,
             include_auto_exit_on_death: false,
@@ -7961,6 +7995,7 @@ mod tests {
             include_scene_shortcuts: false,
             include_party_loot: false,
             include_jcy_inventory: false,
+            nav_dir: None,
             inventory_preset: None,
             include_hostile_auto_restart: false,
             include_auto_exit_on_death: false,
@@ -8137,6 +8172,7 @@ mod tests {
             include_scene_shortcuts: false,
             include_party_loot: false,
             include_jcy_inventory: false,
+            nav_dir: None,
             inventory_preset: None,
             include_hostile_auto_restart: false,
             include_auto_exit_on_death: false,
@@ -8181,6 +8217,7 @@ mod tests {
             include_scene_shortcuts: false,
             include_party_loot: false,
             include_jcy_inventory: false,
+            nav_dir: None,
             inventory_preset: None,
             include_hostile_auto_restart: false,
             include_auto_exit_on_death: true,
@@ -8230,6 +8267,7 @@ mod tests {
             include_scene_shortcuts: false,
             include_party_loot: false,
             include_jcy_inventory: false,
+            nav_dir: None,
             inventory_preset: None,
             include_hostile_auto_restart: false,
             include_auto_exit_on_death: false,
@@ -8280,6 +8318,7 @@ mod tests {
             include_scene_shortcuts: false,
             include_party_loot: false,
             include_jcy_inventory: false,
+            nav_dir: None,
             inventory_preset: None,
             include_hostile_auto_restart: false,
             include_auto_exit_on_death: false,

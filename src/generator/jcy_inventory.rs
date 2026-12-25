@@ -340,7 +340,7 @@ fn install_sprites(mpq: &Path, sprites: &[(String, usize)], bytes: &[u8]) -> Res
             .split_at_checked(*len)
             .filter(|(item, _)| !item.is_empty())
             .ok_or("内置 JCY 贴图内容不完整")?;
-        write_file(&mpq.join(UI_SPRITES).join(path), sprite)?;
+        composition::exact(&mpq.join(UI_SPRITES).join(path), sprite)?;
         remaining = tail;
     }
     if !remaining.is_empty() {
@@ -357,7 +357,7 @@ fn install_profile(
     bank: &mut Value,
     cube: &mut Value,
 ) -> Result<(), String> {
-    let mut profile = read_local_or_casc_json(mpq, storage, PROFILE)?;
+    let (edit, mut profile) = composition::JsonEdit::open(mpq, storage, PROFILE)?;
     let fields = profile.as_object_mut().ok_or("目标 Mod 的界面参数无效")?;
     let mut scoped = BTreeMap::new();
     let changed_cell_size = styles
@@ -389,7 +389,7 @@ fn install_profile(
             }
         });
     }
-    write_json_layout(mpq, PROFILE, &profile)
+    edit.save(&profile)
 }
 
 fn register_label(row: &Value, keys: &mut BTreeSet<String>, ids: &mut BTreeSet<u64>) {
@@ -412,7 +412,7 @@ fn install_labels(
     storage: Option<&crate::game_storage::Storage>,
     labels: Vec<Value>,
 ) -> Result<(), String> {
-    let mut ui = read_local_or_casc_json(mpq, storage, UI_STRINGS)?;
+    let (edit, mut ui) = composition::JsonEdit::open(mpq, storage, UI_STRINGS)?;
     let mut keys = BTreeSet::new();
     let mut ids = BTreeSet::new();
     for row in label_rows(&ui)? {
@@ -450,7 +450,7 @@ fn install_labels(
         rows.push(row);
     }
     if rows.len() != before {
-        write_json_layout(mpq, UI_STRINGS, &ui)?;
+        edit.save(&ui)?;
     }
     Ok(())
 }

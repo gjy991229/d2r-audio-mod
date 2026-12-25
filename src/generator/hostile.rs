@@ -88,7 +88,7 @@ pub(super) fn install(
             ));
         }
     }
-    write_file(&path, table.to_text())
+    composition::write_table(&path, &text, &table.to_text())
 }
 
 #[cfg(test)]

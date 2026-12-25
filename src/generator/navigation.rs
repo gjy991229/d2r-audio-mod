@@ -21,7 +21,70 @@ pub(super) fn finish(
             &mut report.compatibility,
         )?;
     }
+    // An additive build can inherit Map without downloading a new layer.
+    restore_map_units(mpq, &report.feature_groups)
+}
+
+fn restore_map_units(mpq: &Path, groups: &[ModFeatureGroup]) -> Result<(), String> {
+    if !groups.iter().any(|group| group.id == "d2rnav_map") {
+        return Ok(());
+    }
+    let automap = mpq.join("data/hd/global/ui/automap");
+    for name in ["units.sprite", "units.lowend.sprite"] {
+        let path = automap.join(name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("清理小地图图标失败 {}: {e}", path.display())),
+        }
+    }
     Ok(())
+}
+
+#[test]
+fn only_map_restores_original_unit_icons_in_staged_copy() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("nav-units-{}", uuid::Uuid::new_v4()));
+    let source = root.join("source.mpq");
+    let staged = root.join("staged.mpq");
+    let relative = "data/hd/global/ui/automap";
+    let icons = ["units.sprite", "units.lowend.sprite"];
+    let other = [
+        "default01/tiles.sprite",
+        "default01/tiles.lowend.sprite",
+        "other.sprite",
+    ];
+    fs::create_dir_all(source.join(relative).join("default01")).unwrap();
+    for name in icons.into_iter().chain(other) {
+        fs::write(source.join(relative).join(name), b"source").unwrap();
+    }
+    super::copy_directory(&source, &staged).unwrap();
+    restore_map_units(&staged, &[]).unwrap();
+    for mode in ["Full", "Head", "Feet", "Map"] {
+        let group = ModFeatureGroup {
+            id: format!("d2rnav_{}", mode.to_ascii_lowercase()),
+            recipe_version: 1,
+            fingerprint: format!("4.2.0-zhCN-{mode}"),
+            reused_from_source: true,
+        };
+        let groups = [group];
+        restore_map_units(&staged, &groups).unwrap();
+        restore_map_units(&staged, &groups).unwrap();
+        for name in icons {
+            assert_eq!(staged.join(relative).join(name).is_file(), mode != "Map");
+            assert_eq!(
+                fs::read(source.join(relative).join(name)).unwrap(),
+                b"source"
+            );
+        }
+        for name in other {
+            assert_eq!(
+                fs::read(staged.join(relative).join(name)).unwrap(),
+                b"source"
+            );
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
 }
 pub(super) fn record(
     nav: &Option<Installed>,

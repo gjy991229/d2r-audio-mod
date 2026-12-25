@@ -125,7 +125,7 @@ pub(super) fn install(
     storage: Option<&crate::game_storage::Storage>,
     compatibility: &mut Vec<AudioModCompatibility>,
 ) -> Result<(), String> {
-    let mut hud = read_local_or_casc_json(root, storage, HUD_WARNINGS_LAYOUT)?;
+    let (edit, mut hud) = composition::JsonEdit::open(root, storage, HUD_WARNINGS_LAYOUT)?;
     // Reuse MYMOD's existing roster so its player information and launcher remain intact.
     let existing = root.join(MYMOD).is_file();
     let jcy = !existing && root.join(JCY).is_file();
@@ -193,7 +193,7 @@ pub(super) fn install(
     )?;
     ensure_launcher(&mut hud, name)?;
     write_json_layout(root, file, &panel)?;
-    write_json_layout(root, HUD_WARNINGS_LAYOUT, &hud)?;
+    edit.save(&hud)?;
     compatibility.push(AudioModCompatibility {target:"左侧玩家尸体拾取按钮".into(), action:"add_party_loot".into(),
         detail:"使用游戏原生玩家行绑定和拾取权限按钮；点击某人的按钮切换该人的权限，无需图像识别。仅高清键鼠界面，权限可用性由游戏决定。已有 MYMOD 或 JCY 列表原位合并，否则增加独立左侧列表。启动器立即执行，避免源 HUD 提前关闭导致按钮未加载。".into()});
     Ok(())

@@ -42,6 +42,7 @@ pub fn capabilities(args: &[OsString]) -> std::result::Result<(), String> {
         &[]
     };
     let mut supported = supported.to_vec();
+    supported.push("d2rnav");
     supported.extend(["jcy_inventory", "jcy_inventory_preset_v1"]);
     emit(json!({"schema_version":1,"capabilities":supported}));
     Ok(())

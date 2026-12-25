@@ -29,6 +29,7 @@ struct Options {
     areas: Option<String>,
     track: Option<String>,
     features: Option<String>,
+    nav_dir: Option<PathBuf>,
     inventory_preset: Option<PathBuf>,
     gain_db: Option<f32>,
     json: bool,
@@ -64,6 +65,7 @@ fn parse_options(args: &[OsString]) -> Result<Options, String> {
             "--sound-environment" => {
                 options.sound_environment = Some(value_after(args, &mut index, key)?.into())
             }
+            "--nav-dir" => options.nav_dir = Some(value_after(args, &mut index, key)?.into()),
             "--inventory-preset" => {
                 options.inventory_preset = Some(value_after(args, &mut index, key)?.into());
             }
@@ -196,7 +198,8 @@ fn parse_features(raw: Option<&str>) -> Result<CliFeatures, String> {
         || values.iter().any(|value| {
             !matches!(
                 *value,
-                "hostile-restart"
+                "d2rnav"
+                    | "hostile-restart"
                     | "party-loot"
                     | "party_loot"
                     | "scene-shortcuts"
@@ -218,7 +221,7 @@ fn parse_features(raw: Option<&str>) -> Result<CliFeatures, String> {
         })
     {
         return Err(
-            "--features 仅支持 all、audio、rooms、esc-next-game、hostile-restart、scene-shortcuts、party-loot、inventory-stash、death-exit，多个功能用逗号分隔"
+            "--features 仅支持 all、audio、rooms、esc-next-game、hostile-restart、scene-shortcuts、party-loot、inventory-stash、d2rnav、death-exit，多个功能用逗号分隔"
                 .to_string(),
         );
     }
@@ -257,6 +260,16 @@ fn run_build(mode: AudioModBuildMode, options: Options) -> Result<(), String> {
         include_jcy_inventory,
         include_hostile_auto_restart,
     ) = parse_features(options.features.as_deref())?;
+    if options
+        .features
+        .as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .any(|s| s.trim().eq_ignore_ascii_case("d2rnav"))
+        != options.nav_dir.is_some()
+    {
+        return Err("d2rnav 与 --nav-dir 必须一起使用".into());
+    }
     let request = BuildAudioModRequest {
         build_mode: mode,
         source_directory: path_text(options.source),
@@ -274,6 +287,7 @@ fn run_build(mode: AudioModBuildMode, options: Options) -> Result<(), String> {
         include_scene_shortcuts,
         include_party_loot,
         include_jcy_inventory,
+        nav_dir: options.nav_dir,
         inventory_preset: options
             .inventory_preset
             .or_else(generator::configured_inventory_preset),
@@ -397,8 +411,9 @@ Mod 选项：
   --name <名称>              自定义 Mod 名；仅允许 ASCII 字母、数字、- 和 _
   --areas all|countess       兼容参数；生成完整地区声纹及 OCR 名称目录
   --track all|none|类别列表   默认 all；列表以英文逗号分隔
-  --features all|audio|rooms|esc-next-game|hostile-restart|scene-shortcuts|party-loot|inventory-stash|death-exit
+  --features all|audio|rooms|esc-next-game|hostile-restart|scene-shortcuts|party-loot|inventory-stash|d2rnav|death-exit
                               默认 all（audio+rooms）；双击 Esc、场景重开、玩家拾取按钮、背包与仓库及死亡退房需显式选择 esc-next-game、scene-shortcuts、party-loot、inventory-stash、death-exit
+  --nav-dir <目录>          使用 --features d2rnav，指定解压后的 vX.Y.Z/<Full|Map|Head|Feet> 目录（包含 data）。
   --inventory-preset <文件>  为 inventory-stash 提供 JCY 布局与贴图，也可通过 D2RHUB_INVENTORY_PRESET 指定。
   --gain <dBFS>              掉落声纹增益，范围 -42 到 -12，默认 -30；敌对提示固定 -18
   --sound-environment <文件> 显式指定 soundenviron.txt

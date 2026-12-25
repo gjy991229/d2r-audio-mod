@@ -1,4 +1,4 @@
-//! Validate the navigation package identity. Resource composition is shared.
+//! Check navigation mode and resources. The version is optional metadata.
 use super::{composition, ModFeatureGroup};
 use crate::game_storage::Storage;
 use std::path::{Path, PathBuf};
@@ -36,16 +36,24 @@ pub(super) fn record(
     }
 }
 
-pub(super) fn prepare(dir: &Path) -> Result<Installed, String> {
-    let version = dir
-        .parent()
+fn package_version(dir: &Path) -> &str {
+    dir.parent()
         .and_then(Path::file_name)
         .and_then(|v| v.to_str())
         .and_then(|v| v.strip_prefix('v'))
-        .ok_or("导航目录需要版本号 vX.Y.Z")?;
-    if version.split('.').count() != 3 || !version.split('.').all(|v| v.parse::<u32>().is_ok()) {
-        return Err("导航版本号无效".into());
-    }
+        .filter(|v| !v.is_empty())
+        .unwrap_or("unknown")
+}
+
+#[test]
+fn version_is_optional_metadata() {
+    assert_eq!(package_version(Path::new("Map")), "unknown");
+    assert_eq!(package_version(Path::new("vcustom/Map")), "custom");
+    assert_eq!(package_version(Path::new("v4.2.0/Map")), "4.2.0");
+}
+
+pub(super) fn prepare(dir: &Path) -> Result<Installed, String> {
+    let version = package_version(dir);
     let mode = dir
         .file_name()
         .and_then(|v| v.to_str())

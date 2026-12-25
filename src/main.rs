@@ -413,7 +413,7 @@ Mod 选项：
   --track all|none|类别列表   默认 all；列表以英文逗号分隔
   --features all|audio|rooms|esc-next-game|hostile-restart|scene-shortcuts|party-loot|inventory-stash|d2rnav|death-exit
                               默认 all（audio+rooms）；双击 Esc、场景重开、玩家拾取按钮、背包与仓库及死亡退房需显式选择 esc-next-game、scene-shortcuts、party-loot、inventory-stash、death-exit
-  --nav-dir <目录>          使用 --features d2rnav，指定解压后的 vX.Y.Z/<Full|Map|Head|Feet> 目录（包含 data）。
+  --nav-dir <目录>          使用 --features d2rnav，指定解压后的 Full、Map、Head 或 Feet 目录（包含 data），父目录版本号可选。
   --inventory-preset <文件>  为 inventory-stash 提供 JCY 布局与贴图，也可通过 D2RHUB_INVENTORY_PRESET 指定。
   --gain <dBFS>              掉落声纹增益，范围 -42 到 -12，默认 -30；敌对提示固定 -18
   --sound-environment <文件> 显式指定 soundenviron.txt

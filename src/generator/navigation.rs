@@ -22,23 +22,124 @@ pub(super) fn finish(
         )?;
     }
     // An additive build can inherit Map without downloading a new layer.
-    restore_map_units(mpq, &report.feature_groups)
+    normalize_map_resources(mpq, &report.feature_groups)
 }
 
-fn restore_map_units(mpq: &Path, groups: &[ModFeatureGroup]) -> Result<(), String> {
+fn remove_map_override(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("清理小地图资源失败 {}: {e}", path.display())),
+    }
+}
+
+fn remove_overlay_timers(node: &mut serde_json::Value) -> bool {
+    let Some(children) = node
+        .get_mut("children")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return false;
+    };
+    let initial = children.len();
+    children.retain(|child| {
+        !(child["type"] == "TimerWidget"
+            && child["name"] == "NavWatchFullLayer"
+            && child["fields"]["message"] == "PanelManager:OpenPanel:D2RNavOverlay")
+    });
+    let mut changed = children.len() != initial;
+    for child in children {
+        changed |= remove_overlay_timers(child);
+    }
+    changed
+}
+
+fn normalize_map_resources(mpq: &Path, groups: &[ModFeatureGroup]) -> Result<(), String> {
     if !groups.iter().any(|group| group.id == "d2rnav_map") {
         return Ok(());
     }
     let automap = mpq.join("data/hd/global/ui/automap");
     for name in ["units.sprite", "units.lowend.sprite"] {
-        let path = automap.join(name);
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("清理小地图图标失败 {}: {e}", path.display())),
+        remove_map_override(&automap.join(name))?;
+    }
+    // A standalone Full/Head/Feet source has no Hub manifest. Remove only
+    // D2RNav's launcher and dedicated overlay assets in the staged copy.
+    for rel in ["hudpanelhd.json", "controller/hudpanelhd.json"] {
+        let path = mpq.join(super::UI_LAYOUTS_DIRECTORY).join(rel);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("读取小地图界面失败 {}: {e}", path.display())),
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        if !text.contains("NavWatchFullLayer") || !text.contains("D2RNavOverlay") {
+            continue;
+        }
+        let mut hud =
+            super::parse_json_value(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)
+                .map_err(|e| format!("解析导航界面失败 {}: {e}", path.display()))?;
+        if remove_overlay_timers(&mut hud) {
+            super::write_file(
+                &path,
+                serde_json::to_vec_pretty(&hud).map_err(|e| e.to_string())?,
+            )?;
         }
     }
+    for rel in [
+        "data/global/ui/layouts/d2rnavoverlayhd.json",
+        "data/hd/global/ui/panel/hud_02/navwatch_full.sprite",
+        "data/hd/global/ui/panel/hud_02/navwatch_full.lowend.sprite",
+    ] {
+        remove_map_override(&mpq.join(rel))?;
+    }
     Ok(())
+}
+
+#[test]
+fn map_removes_only_d2rnav_overlay_timers_and_dedicated_assets() {
+    use std::fs;
+    let mpq = std::env::temp_dir().join(format!("nav-overlay-{}", uuid::Uuid::new_v4()));
+    let marker = serde_json::json!({
+        "type":"TimerWidget","name":"NavWatchFullLayer",
+        "fields":{"message":"PanelManager:OpenPanel:D2RNavOverlay"}
+    });
+    let unrelated = serde_json::json!({
+        "type":"TimerWidget","name":"NavWatchFullLayer",
+        "fields":{"message":"PanelManager:OpenPanel:MyMod"}
+    });
+    let hud =
+        serde_json::json!({"children":[marker, unrelated, {"name":"custom","children":[marker]}]});
+    let paths = ["hudpanelhd.json", "controller/hudpanelhd.json"]
+        .map(|p| mpq.join(super::UI_LAYOUTS_DIRECTORY).join(p));
+    for path in &paths {
+        super::write_file(path, serde_json::to_vec(&hud).unwrap()).unwrap();
+    }
+    let files = [
+        "data/global/ui/layouts/d2rnavoverlayhd.json",
+        "data/hd/global/ui/panel/hud_02/navwatch_full.sprite",
+        "data/hd/global/ui/panel/hud_02/navwatch_full.lowend.sprite",
+    ]
+    .map(|p| mpq.join(p));
+    for path in &files {
+        super::write_file(path, b"overlay").unwrap();
+    }
+    let groups = [ModFeatureGroup {
+        id: "d2rnav_map".into(),
+        recipe_version: 1,
+        fingerprint: "unknown-zhCN-Map".into(),
+        reused_from_source: true,
+    }];
+    for _ in 0..2 {
+        normalize_map_resources(&mpq, &groups).unwrap();
+        for path in &paths {
+            let result = super::parse_json_value(&super::read_utf8(path).unwrap()).unwrap();
+            assert_eq!(
+                result,
+                serde_json::json!({"children":[unrelated, {"name":"custom","children":[]}]})
+            );
+        }
+        assert!(files.iter().all(|p| !p.exists()));
+    }
+    fs::remove_dir_all(mpq).unwrap();
 }
 
 #[test]
@@ -59,7 +160,7 @@ fn only_map_restores_original_unit_icons_in_staged_copy() {
         fs::write(source.join(relative).join(name), b"source").unwrap();
     }
     super::copy_directory(&source, &staged).unwrap();
-    restore_map_units(&staged, &[]).unwrap();
+    normalize_map_resources(&staged, &[]).unwrap();
     for mode in ["Full", "Head", "Feet", "Map"] {
         let group = ModFeatureGroup {
             id: format!("d2rnav_{}", mode.to_ascii_lowercase()),
@@ -68,8 +169,8 @@ fn only_map_restores_original_unit_icons_in_staged_copy() {
             reused_from_source: true,
         };
         let groups = [group];
-        restore_map_units(&staged, &groups).unwrap();
-        restore_map_units(&staged, &groups).unwrap();
+        normalize_map_resources(&staged, &groups).unwrap();
+        normalize_map_resources(&staged, &groups).unwrap();
         for name in icons {
             assert_eq!(staged.join(relative).join(name).is_file(), mode != "Map");
             assert_eq!(

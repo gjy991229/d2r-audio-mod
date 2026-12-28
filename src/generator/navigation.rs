@@ -57,10 +57,6 @@ fn normalize_map_resources(mpq: &Path, groups: &[ModFeatureGroup]) -> Result<(),
     if !groups.iter().any(|group| group.id == "d2rnav_map") {
         return Ok(());
     }
-    let automap = mpq.join("data/hd/global/ui/automap");
-    for name in ["units.sprite", "units.lowend.sprite"] {
-        remove_map_override(&automap.join(name))?;
-    }
     // A standalone Full/Head/Feet source has no Hub manifest. Remove only
     // D2RNav's launcher and dedicated overlay assets in the staged copy.
     for rel in ["hudpanelhd.json", "controller/hudpanelhd.json"] {
@@ -143,7 +139,7 @@ fn map_removes_only_d2rnav_overlay_timers_and_dedicated_assets() {
 }
 
 #[test]
-fn only_map_restores_original_unit_icons_in_staged_copy() {
+fn all_modes_preserve_staged_automap_resources() {
     use std::fs;
     let root = std::env::temp_dir().join(format!("nav-units-{}", uuid::Uuid::new_v4()));
     let source = root.join("source.mpq");
@@ -172,7 +168,10 @@ fn only_map_restores_original_unit_icons_in_staged_copy() {
         normalize_map_resources(&staged, &groups).unwrap();
         normalize_map_resources(&staged, &groups).unwrap();
         for name in icons {
-            assert_eq!(staged.join(relative).join(name).is_file(), mode != "Map");
+            assert_eq!(
+                fs::read(staged.join(relative).join(name)).unwrap(),
+                b"source"
+            );
             assert_eq!(
                 fs::read(source.join(relative).join(name)).unwrap(),
                 b"source"

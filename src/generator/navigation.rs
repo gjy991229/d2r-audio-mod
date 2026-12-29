@@ -21,7 +21,7 @@ pub(super) fn finish(
             &mut report.compatibility,
         )?;
     }
-    // An additive build can inherit Map without downloading a new layer.
+    // An additive build can inherit Map or MapWalk without downloading a new layer.
     normalize_map_resources(mpq, &report.feature_groups)
 }
 
@@ -54,7 +54,10 @@ fn remove_overlay_timers(node: &mut serde_json::Value) -> bool {
 }
 
 fn normalize_map_resources(mpq: &Path, groups: &[ModFeatureGroup]) -> Result<(), String> {
-    if !groups.iter().any(|group| group.id == "d2rnav_map") {
+    if !groups
+        .iter()
+        .any(|group| matches!(group.id.as_str(), "d2rnav_map" | "d2rnav_mapwalk"))
+    {
         return Ok(());
     }
     // A standalone Full/Head/Feet source has no Hub manifest. Remove only
@@ -157,7 +160,7 @@ fn all_modes_preserve_staged_automap_resources() {
     }
     super::copy_directory(&source, &staged).unwrap();
     normalize_map_resources(&staged, &[]).unwrap();
-    for mode in ["Full", "Head", "Feet", "Map"] {
+    for mode in ["Full", "Head", "Feet", "Map", "MapWalk"] {
         let group = ModFeatureGroup {
             id: format!("d2rnav_{}", mode.to_ascii_lowercase()),
             recipe_version: 1,
@@ -221,12 +224,12 @@ pub(super) fn prepare(dir: &Path) -> Result<Installed, String> {
         .file_name()
         .and_then(|v| v.to_str())
         .ok_or("缺少导航模式")?;
-    if !matches!(mode, "Full" | "Head" | "Feet" | "Map")
+    if !matches!(mode, "Full" | "Head" | "Feet" | "Map" | "MapWalk")
         || !dir.join("data/hd/shaders/ps_ui_p.bin").is_file()
         || dir
             .join("data/global/ui/layouts/d2rnavoverlayhd.json")
             .is_file()
-            != (mode != "Map")
+            != !matches!(mode, "Map" | "MapWalk")
     {
         return Err("导航资源或模式无效".into());
     }

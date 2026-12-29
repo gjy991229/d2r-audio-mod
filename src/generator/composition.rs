@@ -136,6 +136,16 @@ pub(super) fn overlay(
             .to_string_lossy()
             .replace('\\', "/");
         let target = mpq.join(&rel);
+        // Map and MapWalk include stock icons. Keep source Mod overrides.
+        if target.is_file()
+            && matches!(
+                rel.to_ascii_lowercase().as_str(),
+                "data/hd/global/ui/automap/units.sprite"
+                    | "data/hd/global/ui/automap/units.lowend.sprite"
+            )
+        {
+            continue;
+        }
         let incoming = fs::read(&path).map_err(|e| e.to_string())?;
         if !target.is_file() {
             exact(&target, &incoming)?;

@@ -21,7 +21,33 @@ pub(super) fn finish(
             &mut report.compatibility,
         )?;
     }
-    // An additive build can inherit Map or MapWalk without downloading a new layer.
+    // All five modes project monster markers through the stock player frame.
+    // An additive build can inherit navigation without downloading a new layer.
+    if let Some(group) = report
+        .feature_groups
+        .iter()
+        .find(|g| g.id.starts_with("d2rnav_"))
+    {
+        let storage = storage.ok_or("恢复导航单位图标需要游戏原版数据")?;
+        for name in ["units.sprite", "units.lowend.sprite"] {
+            let rel = format!("data/hd/global/ui/automap/{name}");
+            let bytes = storage
+                .read(&super::casc_path(&rel))
+                .map_err(|e| format!("读取原版单位图标失败 {rel}: {e}"))?;
+            let target = mpq.join(&rel);
+            if target.is_file() {
+                if std::fs::read(&target).map_err(|e| e.to_string())? == bytes {
+                    continue;
+                }
+                report.compatibility.push(super::AudioModCompatibility {
+                    target: rel,
+                    action: "replace_resource".into(),
+                    detail: group.fingerprint.clone(),
+                });
+            }
+            super::write_file(&target, bytes)?;
+        }
+    }
     normalize_map_resources(mpq, &report.feature_groups)
 }
 
@@ -142,7 +168,7 @@ fn map_removes_only_d2rnav_overlay_timers_and_dedicated_assets() {
 }
 
 #[test]
-fn all_modes_preserve_staged_automap_resources() {
+fn hud_cleanup_preserves_staged_automap_resources() {
     use std::fs;
     let root = std::env::temp_dir().join(format!("nav-units-{}", uuid::Uuid::new_v4()));
     let source = root.join("source.mpq");

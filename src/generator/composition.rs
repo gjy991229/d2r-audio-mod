@@ -135,6 +135,13 @@ pub(super) fn overlay(
             .map_err(|e| e.to_string())?
             .to_string_lossy()
             .replace('\\', "/");
+        // Navigation restores only the two stock unit atlases from CASC in finish().
+        if rel
+            .to_ascii_lowercase()
+            .starts_with("data/hd/global/ui/automap/")
+        {
+            continue;
+        }
         let target = mpq.join(&rel);
         let incoming = fs::read(&path).map_err(|e| e.to_string())?;
         if !target.is_file() {
